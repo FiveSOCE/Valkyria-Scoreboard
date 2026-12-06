@@ -1,0 +1,207 @@
+package com.valkyria.scoreboard;
+
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import org.bukkit.*;
+import org.bukkit.command.*;
+import org.bukkit.entity.Player;
+import org.bukkit.event.*;
+import org.bukkit.event.player.*;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.scoreboard.*;
+import org.bukkit.configuration.file.YamlConfiguration;
+import java.io.File;
+import java.util.*;
+import java.util.regex.*;
+import java.math.*;
+
+public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listener, CommandExecutor {
+    private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.legacyAmpersand();
+    private static final Pattern TOKEN = Pattern.compile("%([^%]+)%");
+    private final Map<UUID, Sidebar> views = new HashMap<>();
+    private final Map<UUID, Boolean> preferences = new HashMap<>();
+    private List<Layout> layouts = List.of();
+    private BukkitTask task;
+    private File preferenceFile;
+
+    private record Layout(String id, int priority, String condition, String expected, String title, List<String> lines) {}
+    private static final class Sidebar {
+        Scoreboard board;
+        Objective objective;
+        Component title;
+        final Map<Integer, Component> lines = new HashMap<>();
+        Sidebar(Scoreboard board, Objective objective) { this.board = board; this.objective = objective; }
+    }
+
+    @Override public void onEnable() {
+        saveDefaultConfig();
+        preferenceFile = new File(getDataFolder(), "preferences.yml");
+        YamlConfiguration data = YamlConfiguration.loadConfiguration(preferenceFile);
+        for (String id : data.getKeys(false)) {
+            try { preferences.put(UUID.fromString(id), data.getBoolean(id)); }
+            catch (IllegalArgumentException ignored) {}
+        }
+        Objects.requireNonNull(getCommand("scoreboard")).setExecutor(this);
+        Objects.requireNonNull(getCommand("scoreboardadmin")).setExecutor(this);
+        getServer().getPluginManager().registerEvents(this, this);
+        configure();
+    }
+
+    private void configure() {
+        List<Layout> next = new ArrayList<>();
+        var root = getConfig().getConfigurationSection("layouts");
+        if (root != null) for (String id : root.getKeys(false)) {
+            var s = root.getConfigurationSection(id);
+            if (s == null || !s.getBoolean("enabled", true)) continue;
+            next.add(new Layout(id, s.getInt("priority"), s.getString("condition", ""), s.getString("equals", "true"),
+                s.getString("title", "&5&lVALKYRIA"), List.copyOf(s.getStringList("lines").stream().limit(15).toList())));
+        }
+        next.sort(Comparator.comparingInt(Layout::priority).reversed().thenComparing(Layout::id));
+        layouts = List.copyOf(next);
+        if (task != null) task.cancel();
+        task = getServer().getScheduler().runTaskTimer(this, this::tick, 1L, Math.max(5L, getConfig().getLong("refresh-ticks",20)));
+    }
+
+    @Override public void onDisable() {
+        if (task != null) task.cancel();
+        for (Player p : Bukkit.getOnlinePlayers()) remove(p);
+        savePreferences();
+    }
+
+    private void savePreferences() {
+        if (preferenceFile == null) return;
+        YamlConfiguration data = new YamlConfiguration();
+        preferences.forEach((id, visible) -> data.set(id.toString(), visible));
+        try {
+            java.nio.file.Path path = preferenceFile.toPath();
+            java.nio.file.Files.createDirectories(path.getParent());
+            java.nio.file.Path temp = java.nio.file.Files.createTempFile(path.getParent(), "preferences", ".tmp");
+            try {
+                data.save(temp.toFile());
+                java.nio.file.Files.move(temp,path,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } finally { java.nio.file.Files.deleteIfExists(temp); }
+        } catch (java.io.IOException ex) { getLogger().warning("Could not save preferences: " + ex.getMessage()); }
+    }
+
+    @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (command.getName().equalsIgnoreCase("scoreboardadmin")) {
+            if (!sender.hasPermission("valkyriascoreboard.admin")) return true;
+            if (args.length != 1 || !args[0].equalsIgnoreCase("reload")) return false;
+            reloadConfig(); configure();
+            sender.sendMessage(LEGACY.deserialize(getConfig().getString("messages.reloaded","&aReloaded.")));
+            return true;
+        }
+        if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+        if (!p.hasPermission("valkyriascoreboard.use")) return true;
+        boolean enabled = !visible(p);
+        preferences.put(p.getUniqueId(), enabled);
+        savePreferences();
+        if (!enabled) remove(p); else update(p);
+        p.sendMessage(LEGACY.deserialize(getConfig().getString("messages."+(enabled?"enabled":"disabled"), enabled?"&aEnabled.":"&cDisabled.")));
+        return true;
+    }
+
+    private boolean visible(Player p) { return preferences.getOrDefault(p.getUniqueId(),getConfig().getBoolean("default-visible",true)); }
+    @EventHandler public void quit(PlayerQuitEvent event) { remove(event.getPlayer()); }
+    private void tick() {
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            try { update(p); } catch (RuntimeException ex) { remove(p); getLogger().warning("Sidebar update failed: "+ex.getMessage()); }
+        }
+    }
+
+    private void remove(Player p) {
+        Sidebar old = views.remove(p.getUniqueId());
+        if (old != null && old.objective.getScoreboard() != null) old.objective.unregister();
+    }
+
+    private void update(Player p) {
+        if (!getConfig().getBoolean("enabled",true) || !visible(p) || !p.hasPermission("valkyriascoreboard.use")) { remove(p); return; }
+        Map<String,String> cache = new HashMap<>();
+        Layout selected = null;
+        for (Layout l : layouts) {
+            if (l.id.equals("default") || (!l.condition.isBlank() && render(p,l.condition,cache,false).equalsIgnoreCase(l.expected))) { selected=l; break; }
+        }
+        if (selected == null) { remove(p); return; }
+        Scoreboard board = p.getScoreboard();
+        // Main board is shared by everyone; never write personal data into it.
+        // Only create a per-player board when there is no shared team state to preserve.
+        if (board == Bukkit.getScoreboardManager().getMainScoreboard()) {
+            if (!board.getTeams().isEmpty() || board.getObjective(DisplaySlot.SIDEBAR)!=null) { remove(p); return; }
+            board = Bukkit.getScoreboardManager().getNewScoreboard();
+            p.setScoreboard(board);
+        }
+        Sidebar view = views.get(p.getUniqueId());
+        if (view != null && (view.board != board || view.objective.getScoreboard()==null)) { remove(p); view=null; }
+        Objective existing = board.getObjective(DisplaySlot.SIDEBAR);
+        if (existing != null && (view == null || existing != view.objective)) {
+            if (getConfig().getBoolean("respect-existing-sidebar",true)) { remove(p); return; }
+            // Do not unregister another plugin's objective.
+        }
+        if (view == null) {
+            String name = "vs"+p.getUniqueId().toString().replace("-","").substring(0,12);
+            if (board.getObjective(name)!=null) return;
+            Objective obj = board.registerNewObjective(name, Criteria.DUMMY, Component.empty());
+            view = new Sidebar(board,obj);
+            views.put(p.getUniqueId(),view);
+        }
+        if (view.objective.getDisplaySlot()!=DisplaySlot.SIDEBAR) view.objective.setDisplaySlot(DisplaySlot.SIDEBAR);
+        Component title = LEGACY.deserialize(render(p,selected.title,cache,true));
+        if (!title.equals(view.title)) { view.objective.displayName(title); view.title=title; }
+        for (int i=0;i<15;i++) {
+            String key = ChatColor.COLOR_CHAR + Integer.toHexString(i);
+            if (i>=selected.lines.size()) {
+                if (view.lines.remove(i)!=null) view.objective.getScore(key).resetScore();
+                continue;
+            }
+            Component line = LEGACY.deserialize(render(p,selected.lines.get(i),cache,true));
+            if (!line.equals(view.lines.get(i))) {
+                Score score = view.objective.getScore(key);
+                score.setScore(15-i);
+                score.customName(line);
+                score.numberFormat(io.papermc.paper.scoreboard.numbers.NumberFormat.blank());
+                view.lines.put(i,line);
+            }
+        }
+    }
+
+    private String render(Player p,String raw,Map<String,String> cache,boolean display) {
+        Matcher m = TOKEN.matcher(raw);
+        StringBuilder out = new StringBuilder();
+        while(m.find()) {
+            String token=m.group(1).trim();
+            String value=cache.computeIfAbsent(token,k->resolve(p,k));
+            m.appendReplacement(out,Matcher.quoteReplacement(value==null || value.equals("%"+token+"%") ? (display?"N/A":"") : value));
+        }
+        m.appendTail(out);
+        return out.toString();
+    }
+
+    private String resolve(Player p,String token) {
+        if(token.startsWith("compact:")) {
+            String value=resolve(p,token.substring(8).trim());
+            try { return compact(Double.parseDouble(value)); } catch(RuntimeException ex) { return "N/A"; }
+        }
+        return switch(token) {
+            case "online" -> Integer.toString(Bukkit.getOnlinePlayers().size());
+            case "max_players" -> Integer.toString(Bukkit.getMaxPlayers());
+            case "kills" -> Integer.toString(p.getStatistic(Statistic.PLAYER_KILLS));
+            case "deaths" -> Integer.toString(p.getStatistic(Statistic.DEATHS));
+            case "player" -> p.getName();
+            default -> external(p,token);
+        };
+    }
+    private String external(Player p,String token) {
+        if (!Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) return "%"+token+"%";
+        return me.clip.placeholderapi.PlaceholderAPI.setPlaceholders(p,"%"+token+"%");
+    }
+    static String compact(double value) {
+        if (!Double.isFinite(value)) return "N/A";
+        BigDecimal n=BigDecimal.valueOf(value); int i=0;
+        String[] suffix={"","K","M","B","T"};
+        while(n.abs().compareTo(BigDecimal.valueOf(1000))>=0 && i<suffix.length-1) { n=n.movePointLeft(3);i++; }
+        n=n.setScale(2,RoundingMode.HALF_UP);
+        if(n.abs().compareTo(BigDecimal.valueOf(1000))>=0 && i<suffix.length-1) { n=n.movePointLeft(3).setScale(2,RoundingMode.HALF_UP);i++; }
+        return n.stripTrailingZeros().toPlainString()+suffix[i];
+    }
+}

@@ -1,0 +1,75 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: scoreboard-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  compatibility-1-21-11:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10'
+      - run: gradle clean compileJava -PpaperApiVersion=1.21.11-R0.1-SNAPSHOT -PcompileJavaVersion=21 -PbytecodeJavaVersion=21 --stacktrace
+  compatibility-26-3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.1.0'
+      - run: gradle clean compileJava -PpaperApiVersion=26.3.build.264-stable -PcompileJavaVersion=25 -PbytecodeJavaVersion=25 --stacktrace
+  build:
+    needs: [compatibility-1-21-11, compatibility-26-3]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10'
+      - run: gradle clean test build -PpaperApiVersion=1.21.11-R0.1-SNAPSHOT -PcompileJavaVersion=21 -PbytecodeJavaVersion=21 --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ValkyriaScoreboard_1.21.11-26.3
+          path: build/libs/ValkyriaScoreboard_1.21.11-26.3.jar
+          if-no-files-found: error
+      - name: Publish release
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="valkyria-modern-1.21.11-26.3"; JAR="build/libs/ValkyriaScoreboard_1.21.11-26.3.jar"
+          if gh release view "$TAG" >/dev/null 2>&1; then gh release upload "$TAG" "$JAR" --clobber; else gh release create "$TAG" "$JAR" --target "${{ github.sha }}" --title "ValkyriaScoreboard modern 1.21.11-26.3" --notes "Compatibility release: one JAR supporting Paper/Minecraft 1.21.11 through 26.3. CI verifies both API endpoints; production bytecode remains Java 21 compatible."; fi
+      - name: Verify published release asset
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p verified-release
+          gh release download valkyria-modern-1.21.11-26.3 --pattern ValkyriaScoreboard_1.21.11-26.3.jar --dir verified-release
+          cmp build/libs/ValkyriaScoreboard_1.21.11-26.3.jar verified-release/ValkyriaScoreboard_1.21.11-26.3.jar
+          sha256sum verified-release/*.jar

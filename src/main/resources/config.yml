@@ -1,0 +1,117 @@
+enabled: true
+refresh-ticks: 20
+default-visible: true
+# Keep other plugins' sidebar objectives intact; suspend if another sidebar is present.
+respect-existing-sidebar: true
+messages:
+  enabled: '&aScoreboard enabled.'
+  disabled: '&cScoreboard disabled.'
+  reloaded: '&aScoreboard configuration reloaded.'
+# Higher priorities win. Conditions are PlaceholderAPI expressions compared to exact values.
+# Optional integrations require their provider placeholders to resolve.
+layouts:
+  default:
+    enabled: true
+    priority: 0
+    title: '&5&lVALKYRIA'
+    lines:
+      - '&7%valkyriaseasons_current_name%'
+      - ''
+      - '&7Rank: &f%vault_rank%'
+      - '&7Balance: &a$%compact: vault_eco_balance%'
+      - '&7Kills: &f%kills%'
+      - '&7Deaths: &f%deaths%'
+      - '&7Killstreak: &f%killstreak%'
+      - ''
+      - '&7Faction: &f%faction%'
+      - '&7Power: &f%power%'
+      - '&7Online: &a%online%/%max_players%'
+  combat:
+    enabled: true
+    priority: 90
+    condition: '%combat_active%'
+    equals: 'true'
+    title: '&5&lVALKYRIA'
+    lines:
+      - '&c&lIN COMBAT'
+      - ''
+      - '&7Combat Tag: &c%combat_seconds%s'
+      - '&7Opponent: &f%combat_opponent%'
+      - '&7Ender Pearl: &f%pearl_cooldown%'
+      - '&7Golden Apple: &f%apple_cooldown%'
+  duel:
+    enabled: true
+    priority: 100
+    condition: '%duel_active%'
+    equals: 'true'
+    title: '&5&lVALKYRIA'
+    lines:
+      - '&c&lDUEL'
+      - ''
+      - '&7Opponent: &f%duel_opponent%'
+      - '&7Duration: &f%duel_duration%'
+      - '&7Kit: &f%duel_kit%'
+  koth:
+    enabled: true
+    priority: 70
+    condition: '%koth_active%'
+    equals: 'true'
+    title: '&5&lVALKYRIA'
+    lines:
+      - '&6&lKOTH'
+      - ''
+      - '&7Capturing: &f%koth_faction%'
+      - '&7Remaining: &f%koth_remaining%'
+      - '&7Status: &f%koth_status%'
+      - '&7Location: &f%koth_location%'
+  outpost:
+    enabled: true
+    priority: 65
+    condition: '%outpost_active%'
+    equals: 'true'
+    title: '&5&lVALKYRIA'
+    lines:
+      - '&6&lOUTPOST'
+      - '&7Owner: &f%outpost_owner%'
+      - '&7Capture: &f%outpost_progress%'
+  event:
+    enabled: true
+    priority: 60
+    condition: '%event_active%'
+    equals: 'true'
+    title: '&5&lVALKYRIA'
+    lines:
+      - '&6&lEVENT'
+      - '&7Event: &f%event_name%'
+      - '&7Remaining: &f%event_remaining%'
+  territory:
+    enabled: true
+    priority: 30
+    condition: '%enemy_territory%'
+    equals: 'true'
+    title: '&5&lVALKYRIA'
+    lines:
+      - '&c&lENEMY TERRITORY'
+      - '&7Owner: &f%territory_owner%'
+      - '&7Status: &f%territory_status%'
+      - '&7Faction: &f%faction%'
+  staff:
+    enabled: true
+    priority: 110
+    condition: '%staff_active%'
+    equals: 'true'
+    title: '&5&lVALKYRIA'
+    lines:
+      - '&d&lSTAFF MODE'
+      - '&7Vanish: &f%staff_vanished%'
+      - '&7Online: &f%online%'
+  roam:
+    enabled: true
+    priority: 80
+    condition: '%roam_active%'
+    equals: 'true'
+    title: '&5&lVALKYRIA'
+    lines:
+      - '&d&lROAMING'
+      - '&7Distance: &f%roam_distance%/%roam_limit%'
+      - '&7/roam to return'

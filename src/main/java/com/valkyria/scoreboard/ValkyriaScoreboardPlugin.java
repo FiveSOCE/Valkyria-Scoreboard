@@ -120,14 +120,16 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
         Map<String,String> cache = new HashMap<>();
         Layout selected = null;
         for (Layout l : layouts) {
-            if (l.id.equals("default") || (!l.condition.isBlank() && render(p,l.condition,cache,false).equalsIgnoreCase(l.expected))) { selected=l; break; }
+            if ((!l.id.equals("default") && !l.condition.isBlank() && render(p,l.condition,cache,false).equalsIgnoreCase(l.expected))) { selected=l; break; }
         }
+        if (selected == null) selected = layouts.stream().filter(l -> l.id.equals("default")).findFirst().orElse(null);
         if (selected == null) { remove(p); return; }
         Scoreboard board = p.getScoreboard();
+        for (Player other : Bukkit.getOnlinePlayers()) if (!other.equals(p) && other.getScoreboard() == board && board != Bukkit.getScoreboardManager().getMainScoreboard()) { remove(p); return; }
         // Main board is shared by everyone; never write personal data into it.
         // Only create a per-player board when there is no shared team state to preserve.
         if (board == Bukkit.getScoreboardManager().getMainScoreboard()) {
-            if (!board.getTeams().isEmpty() || board.getObjective(DisplaySlot.SIDEBAR)!=null) { remove(p); return; }
+            if (!board.getTeams().isEmpty() || !board.getObjectives().isEmpty()) { remove(p); return; }
             board = Bukkit.getScoreboardManager().getNewScoreboard();
             p.setScoreboard(board);
         }
@@ -183,7 +185,7 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             try { return compact(Double.parseDouble(value)); } catch(RuntimeException ex) { return "N/A"; }
         }
         return switch(token) {
-            case "online" -> Integer.toString(Bukkit.getOnlinePlayers().size());
+            case "online" -> Long.toString(Bukkit.getOnlinePlayers().stream().filter(p::canSee).count());
             case "max_players" -> Integer.toString(Bukkit.getMaxPlayers());
             case "kills" -> Integer.toString(p.getStatistic(Statistic.PLAYER_KILLS));
             case "deaths" -> Integer.toString(p.getStatistic(Statistic.DEATHS));
@@ -194,8 +196,66 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             case "faction" -> optional(service("com.mira.factions.api.MiraFactionsApi","factionName",new Class<?>[]{UUID.class},p.getUniqueId()));
             case "power" -> Objects.toString(service("com.mira.factions.api.MiraFactionsApi","playerPower",new Class<?>[]{UUID.class},p.getUniqueId()),"N/A");
             case "territory_owner" -> optional(service("com.mira.factions.api.MiraFactionsApi","territoryFaction",new Class<?>[]{Location.class},p.getLocation()));
+            case "pearl_cooldown" -> cooldown(p,Material.ENDER_PEARL);
+            case "apple_cooldown" -> cooldown(p,Material.GOLDEN_APPLE);
+            case "staff_active" -> Objects.toString(service("gg.mira.staff.MiraStaffPlugin$StaffApi","isStaffMode",new Class<?>[]{UUID.class},p.getUniqueId()),"false");
+            case "staff_vanished" -> Objects.toString(service("gg.mira.staff.MiraStaffPlugin$StaffApi","isVanished",new Class<?>[]{UUID.class},p.getUniqueId()),"N/A");
+            case "enemy_territory" -> Boolean.toString(Set.of("NEUTRAL","ENEMY").contains(Objects.toString(service("com.mira.factions.api.MiraFactionsApi","flightTerritory",new Class<?>[]{Player.class,Location.class},p,p.getLocation()),"")));
+            case "territory_status" -> territoryStatus(p);
+            case "valkyriaseasons_current_name" -> Objects.toString(record(unwrap(service("com.mira.seasons.MiraSeasonsPlugin$MiraSeasonsApi","current",new Class<?>[]{})),"name"),"No active season");
+            case "roam_active" -> Objects.toString(pluginCall("ValkyriaRoam","isRoaming",p),"false");
+            case "roam_distance" -> { Object v=pluginCall("ValkyriaRoam","roamDistance",p); yield v instanceof Number n ? Long.toString(Math.round(n.doubleValue())):"N/A"; }
+            case "roam_limit" -> Objects.toString(pluginCall("ValkyriaRoam","roamLimit",p),"N/A");
+            case "duel_active","duel_opponent","duel_duration","duel_kit" -> { Object v=pluginCall("ValkyriaDuels","scoreboardSnapshot",p); yield v instanceof Map<?,?> map ? Objects.toString(map.get(token),"N/A"):external(p,token); }
+            case "outpost_active","outpost_owner","outpost_progress" -> outpost(p,token);
+            case "event_active","event_name","event_remaining" -> event(p,token);
             default -> external(p,token);
         };
+    }
+    private String cooldown(Player p,Material material) {
+        int ticks=p.getCooldown(material);return ticks<=0?"Ready":((ticks+19)/20)+"s";
+    }
+    private Object unwrap(Object value) { return value instanceof Optional<?> opt?opt.orElse(null):value; }
+    private Object record(Object value,String method,Class<?>[] types,Object... args) {
+        if(value==null)return null;
+        try{return value.getClass().getMethod(method,types).invoke(value,args);}
+        catch(ReflectiveOperationException|RuntimeException ex){return null;}
+    }
+    private Object record(Object value,String method) { return record(value,method,new Class<?>[]{}); }
+    private Object pluginCall(String name,String method,Player p) {
+        var plugin=Bukkit.getPluginManager().getPlugin(name);
+        return plugin!=null&&plugin.isEnabled()?record(plugin,method,new Class<?>[]{UUID.class},p.getUniqueId()):null;
+    }
+    private String territoryStatus(Player p) {
+        // The existing API exposes relationship, not a faction ID by territory.
+        return Objects.toString(service("com.mira.factions.api.MiraFactionsApi","flightTerritory",new Class<?>[]{Player.class,Location.class},p,p.getLocation()),"N/A");
+    }
+    private String outpost(Player p,String token) {
+        String api="gg.mira.outposts.MiraOutpostsPlugin$OutpostsApi";
+        Object all=service(api,"outposts",new Class<?>[]{});
+        if(all instanceof Collection<?> items) for(Object item:items) {
+            if(!Boolean.TRUE.equals(record(item,"running"))||!Boolean.TRUE.equals(record(item,"contains",new Class<?>[]{Location.class},p.getLocation())))continue;
+            if(token.equals("outpost_active"))return "true";
+            if(token.equals("outpost_owner"))return Objects.toString(record(item,"ownerName"),"Unclaimed");
+            Object capture=unwrap(service(api,"capture",new Class<?>[]{String.class},Objects.toString(record(item,"id"),"")));
+            Object progress=record(capture,"progress");
+            return progress instanceof Number n?Math.round(n.doubleValue()*100)+"%":"0%";
+        }
+        return token.equals("outpost_active")?"false":"N/A";
+    }
+    private String event(Player p,String token) {
+        // Events API has global schedules, no per-player participation. Use an explicit world opt-in.
+        if(!getConfig().getStringList("event-worlds").contains(p.getWorld().getName()))return token.equals("event_active")?"false":"N/A";
+        String api="com.mira.events.api.MiraEventsApi";
+        Object active=service(api,"activeEventIds",new Class<?>[]{});
+        if(active instanceof Set<?> ids&&!ids.isEmpty()) {
+            String id=ids.stream().map(Object::toString).sorted().findFirst().orElse("");
+            if(token.equals("event_active"))return "true";
+            if(token.equals("event_name"))return Objects.toString(unwrap(service(api,"displayName",new Class<?>[]{String.class},id)),id);
+            Object until=service(api,"activeUntil",new Class<?>[]{String.class},id);
+            if(until instanceof OptionalLong time&&time.isPresent())return Math.max(0,(time.getAsLong()-System.currentTimeMillis()+999)/1000)+"s";
+        }
+        return token.equals("event_active")?"false":"N/A";
     }
     private String optional(Object value) {
         return value instanceof Optional<?> o ? Objects.toString(o.orElse(null),"None") : "N/A";

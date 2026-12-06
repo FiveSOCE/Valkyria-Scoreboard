@@ -1,6 +1,8 @@
 enabled: true
 refresh-ticks: 20
 default-visible: true
+# Global scheduled events only replace the sidebar in explicitly listed worlds.
+event-worlds: []
 # Keep other plugins' sidebar objectives intact; suspend if another sidebar is present.
 respect-existing-sidebar: true
 messages:
@@ -55,6 +57,7 @@ layouts:
     enabled: true
     priority: 70
     condition: '%koth_active%'
+    # Requires a KOTH provider exposing the configured placeholders.
     equals: 'true'
     title: '&5&lVALKYRIA'
     lines:

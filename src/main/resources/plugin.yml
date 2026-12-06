@@ -1,0 +1,19 @@
+name: ValkyriaScoreboard
+version: '${version}'
+main: com.valkyria.scoreboard.ValkyriaScoreboardPlugin
+api-version: '1.21'
+softdepend: [ValkyriaCore, PlaceholderAPI, LuckPerms, Vault, ValkyriaFactions, ValkyriaCombatTag, ValkyriaDuels, ValkyriaEvents, ValkyriaOutposts, ValkyriaStaff, ValkyriaSeasons, ValkyriaRoam]
+commands:
+  scoreboard:
+    description: Toggle your personal sidebar
+    permission: valkyriascoreboard.use
+    aliases: [sb]
+  scoreboardadmin:
+    description: Reload scoreboard settings
+    permission: valkyriascoreboard.admin
+    usage: /scoreboardadmin reload
+permissions:
+  valkyriascoreboard.use:
+    default: true
+  valkyriascoreboard.admin:
+    default: op

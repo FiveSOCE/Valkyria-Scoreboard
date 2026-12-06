@@ -187,10 +187,12 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
         return switch(token) {
             case "online" -> Long.toString(Bukkit.getOnlinePlayers().stream().filter(p::canSee).count());
             case "max_players" -> Integer.toString(Bukkit.getMaxPlayers());
+            case "vault_rank" -> rank(p);
+            case "vault_eco_balance" -> balance(p);
             case "kills" -> Integer.toString(p.getStatistic(Statistic.PLAYER_KILLS));
             case "deaths" -> Integer.toString(p.getStatistic(Statistic.DEATHS));
             case "player" -> p.getName();
-            case "combat_active" -> String.valueOf(service("com.mira.combattag.api.CombatTagApi","inCombat",new Class<?>[]{UUID.class},p.getUniqueId()));
+            case "combat_active" -> Objects.toString(service("com.mira.combattag.api.CombatTagApi","inCombat",new Class<?>[]{UUID.class},p.getUniqueId()),"false");
             case "combat_seconds" -> { Object d=service("com.mira.combattag.api.CombatTagApi","remaining",new Class<?>[]{UUID.class},p.getUniqueId()); yield d instanceof java.time.Duration duration ? Long.toString(Math.max(0,duration.toSeconds())) : "N/A"; }
             case "combat_opponent" -> { Object o=service("com.mira.combattag.api.CombatTagApi","opponent",new Class<?>[]{UUID.class},p.getUniqueId()); yield o instanceof Optional<?> opt && opt.orElse(null) instanceof UUID id ? Objects.toString(Bukkit.getOfflinePlayer(id).getName(),"Unknown") : "N/A"; }
             case "faction" -> optional(service("com.mira.factions.api.MiraFactionsApi","factionName",new Class<?>[]{UUID.class},p.getUniqueId()));
@@ -212,13 +214,23 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             default -> external(p,token);
         };
     }
+    private String rank(Player p) {
+        Object userManager=service("net.luckperms.api.LuckPerms","getUserManager",new Class<?>[]{});
+        Object user=record(userManager,"getUser",new Class<?>[]{UUID.class},p.getUniqueId());
+        Object rank=record(user,"getPrimaryGroup");
+        return rank==null?external(p,"vault_rank"):rank.toString();
+    }
+    private String balance(Player p) {
+        Object amount=service("net.milkbowl.vault.economy.Economy","getBalance",new Class<?>[]{OfflinePlayer.class},p);
+        return amount instanceof Number n?Double.toString(n.doubleValue()):external(p,"vault_eco_balance");
+    }
     private String cooldown(Player p,Material material) {
         int ticks=p.getCooldown(material);return ticks<=0?"Ready":((ticks+19)/20)+"s";
     }
     private Object unwrap(Object value) { return value instanceof Optional<?> opt?opt.orElse(null):value; }
     private Object record(Object value,String method,Class<?>[] types,Object... args) {
         if(value==null)return null;
-        try{return value.getClass().getMethod(method,types).invoke(value,args);}
+        try{var m=value.getClass().getMethod(method,types); if(!m.canAccess(value)&&!m.trySetAccessible())return null; return m.invoke(value,args); }
         catch(ReflectiveOperationException|RuntimeException ex){return null;}
     }
     private Object record(Object value,String method) { return record(value,method,new Class<?>[]{}); }

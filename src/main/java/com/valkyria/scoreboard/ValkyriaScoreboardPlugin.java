@@ -188,8 +188,27 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             case "kills" -> Integer.toString(p.getStatistic(Statistic.PLAYER_KILLS));
             case "deaths" -> Integer.toString(p.getStatistic(Statistic.DEATHS));
             case "player" -> p.getName();
+            case "combat_active" -> String.valueOf(service("com.mira.combattag.api.CombatTagApi","inCombat",new Class<?>[]{UUID.class},p.getUniqueId()));
+            case "combat_seconds" -> { Object d=service("com.mira.combattag.api.CombatTagApi","remaining",new Class<?>[]{UUID.class},p.getUniqueId()); yield d instanceof java.time.Duration duration ? Long.toString(Math.max(0,duration.toSeconds())) : "N/A"; }
+            case "combat_opponent" -> { Object o=service("com.mira.combattag.api.CombatTagApi","opponent",new Class<?>[]{UUID.class},p.getUniqueId()); yield o instanceof Optional<?> opt && opt.orElse(null) instanceof UUID id ? Objects.toString(Bukkit.getOfflinePlayer(id).getName(),"Unknown") : "N/A"; }
+            case "faction" -> optional(service("com.mira.factions.api.MiraFactionsApi","factionName",new Class<?>[]{UUID.class},p.getUniqueId()));
+            case "power" -> Objects.toString(service("com.mira.factions.api.MiraFactionsApi","playerPower",new Class<?>[]{UUID.class},p.getUniqueId()),"N/A");
+            case "territory_owner" -> optional(service("com.mira.factions.api.MiraFactionsApi","territoryFaction",new Class<?>[]{Location.class},p.getLocation()));
             default -> external(p,token);
         };
+    }
+    private String optional(Object value) {
+        return value instanceof Optional<?> o ? Objects.toString(o.orElse(null),"None") : "N/A";
+    }
+    private Object service(String type,String method,Class<?>[] params,Object... args) {
+        try {
+            for (Class<?> api : Bukkit.getServicesManager().getKnownServices()) {
+                if (!api.getName().equals(type)) continue;
+                var reg = Bukkit.getServicesManager().getRegistration(api);
+                if (reg != null && reg.getPlugin().isEnabled()) return api.getMethod(method,params).invoke(reg.getProvider(),args);
+            }
+        } catch (ReflectiveOperationException | RuntimeException ex) { return null; }
+        return null;
     }
     private String external(Player p,String token) {
         if (!Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) return "%"+token+"%";

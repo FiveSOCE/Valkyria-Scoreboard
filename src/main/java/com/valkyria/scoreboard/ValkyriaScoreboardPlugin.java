@@ -23,6 +23,8 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
     private final Map<UUID, Boolean> preferences = new HashMap<>();
     private List<Layout> layouts = List.of();
     private BukkitTask task;
+    private final Map<UUID,Scoreboard> nameBoards=new HashMap<>();
+    private final Map<UUID,Map<UUID,String>> nameTeams=new HashMap<>();
     private File preferenceFile;
 
     private record Layout(String id, int priority, String condition, String expected, String title, List<String> lines) {}
@@ -65,7 +67,7 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
 
     @Override public void onDisable() {
         if (task != null) task.cancel();
-        for (Player p : Bukkit.getOnlinePlayers()) remove(p);
+        for (Player p : Bukkit.getOnlinePlayers()) { remove(p); clearNames(p.getUniqueId()); }
         savePreferences();
     }
 
@@ -103,13 +105,72 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
     }
 
     private boolean visible(Player p) { return preferences.getOrDefault(p.getUniqueId(),getConfig().getBoolean("default-visible",true)); }
-    @EventHandler public void quit(PlayerQuitEvent event) { remove(event.getPlayer()); }
+    @EventHandler public void quit(PlayerQuitEvent event) { remove(event.getPlayer()); clearNames(event.getPlayer().getUniqueId()); }
     private void tick() {
         for (Player p : Bukkit.getOnlinePlayers()) {
-            try { update(p); } catch (RuntimeException ex) { remove(p); getLogger().warning("Sidebar update failed: "+ex.getMessage()); }
+            try { update(p); updateNames(p); } catch (RuntimeException ex) { remove(p); getLogger().warning("Sidebar update failed: "+ex.getMessage()); }
         }
     }
 
+    private void clearNames(UUID id) {
+        Scoreboard board=nameBoards.remove(id);
+        Map<UUID,String> owned=nameTeams.remove(id);
+        if(board!=null&&owned!=null)for(String name:owned.values()){
+            Team team=board.getTeam(name);if(team!=null)team.unregister();
+        }
+    }
+    private void updateNames(Player viewer) {
+        UUID id=viewer.getUniqueId();
+        if(!getConfig().getBoolean("nametags.enabled",true)){clearNames(id);return;}
+        Scoreboard board=viewer.getScoreboard();
+        if(board==Bukkit.getScoreboardManager().getMainScoreboard()){
+            if(!board.getTeams().isEmpty()||!board.getObjectives().isEmpty()){clearNames(id);return;}
+            board=Bukkit.getScoreboardManager().getNewScoreboard();viewer.setScoreboard(board);
+        }
+        for(Player other:Bukkit.getOnlinePlayers())if(!other.equals(viewer)&&other.getScoreboard()==board){clearNames(id);return;}
+        if(nameBoards.get(id)!=board){clearNames(id);nameBoards.put(id,board);}
+        Map<UUID,String> owned=nameTeams.computeIfAbsent(id,k->new HashMap<>());
+        Set<UUID> present=new HashSet<>();
+        for(Player target:Bukkit.getOnlinePlayers()){
+            UUID tid=target.getUniqueId();present.add(tid);
+            String entry=target.getName();
+            String name=owned.get(tid);
+            Team team=name==null?null:board.getTeam(name);
+            Team existing=board.getEntryTeam(entry);
+            if(existing!=null&&existing!=team){if(team!=null)team.unregister();owned.remove(tid);continue;}
+            if(team==null){
+                name="vn"+tid.toString().replace("-","").substring(0,12);
+                if(board.getTeam(name)!=null)continue;
+                team=board.registerNewTeam(name);team.addEntry(entry);owned.put(tid,name);
+            }
+            String prefix=metadata(target,"getPrefix"),suffix=metadata(target,"getSuffix");
+            Component before=LEGACY.deserialize(prefix.replace('§','&'));
+            Component after=LEGACY.deserialize(suffix.replace('§','&'));
+            if(!before.equals(team.prefix()))team.prefix(before);
+            if(!after.equals(team.suffix()))team.suffix(after);
+            boolean ethereal=Boolean.TRUE.equals(pluginCall("ValkyriaEnchantments","etherealActive",target));
+            boolean visible=viewer.canSee(target);
+            if(ethereal){
+                String relationship=Objects.toString(service("com.mira.factions.api.MiraFactionsApi","relation",new Class<?>[]{UUID.class,UUID.class},id,tid),"UNKNOWN");
+                boolean allowed=id.equals(tid)||Set.of("MEMBER","OWN","ALLY","SAME","FACTION").contains(relationship);
+                visible &= allowed;
+            }
+            Team.OptionStatus status=visible?Team.OptionStatus.ALWAYS:Team.OptionStatus.NEVER;
+            if(team.getOption(Team.Option.NAME_TAG_VISIBILITY)!=status)team.setOption(Team.Option.NAME_TAG_VISIBILITY,status);
+            team.setCanSeeFriendlyInvisibles(false);
+        }
+        var iterator=owned.entrySet().iterator();
+        while(iterator.hasNext()){var e=iterator.next();if(!present.contains(e.getKey())){Team team=board.getTeam(e.getValue());if(team!=null)team.unregister();iterator.remove();}}
+    }
+    private String metadata(Player p,String method){
+        Object manager=service("net.luckperms.api.LuckPerms","getUserManager",new Class<?>[]{});
+        Object user=record(manager,"getUser",new Class<?>[]{UUID.class},p.getUniqueId());
+        Object data=record(user,"getCachedData");Object meta=record(data,"getMetaData");
+        Object result=record(meta,method);
+        if(result!=null)return result.toString();
+        String token=method.equals("getPrefix")?"luckperms_prefix":"luckperms_suffix";
+        String fallback=external(p,token);return fallback==null||fallback.equals("%"+token+"%")?"":fallback;
+    }
     private void remove(Player p) {
         Sidebar old = views.remove(p.getUniqueId());
         if (old != null && old.objective.getScoreboard() != null) old.objective.unregister();

@@ -194,9 +194,8 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             if(team==null){
                 name="vn"+tid.toString().replace("-","").substring(0,12);
                 if(board.getTeam(name)!=null)continue;
-                team=board.registerNewTeam(name);team.addEntry(entry);owned.put(tid,name);
+                team=board.registerNewTeam(name);owned.put(tid,name);
             }
-            if(!team.hasEntry(entry))team.addEntry(entry);
             String[] meta=metadata(target);String prefix=meta[0],suffix=meta[1];
             Component before=LEGACY.deserialize(prefix.replace('§','&'));
             Component after=LEGACY.deserialize(suffix.replace('§','&'));
@@ -212,6 +211,7 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             Team.OptionStatus status=visible?Team.OptionStatus.ALWAYS:Team.OptionStatus.NEVER;
             if(team.getOption(Team.Option.NAME_TAG_VISIBILITY)!=status)team.setOption(Team.Option.NAME_TAG_VISIBILITY,status);
             if(team.canSeeFriendlyInvisibles())team.setCanSeeFriendlyInvisibles(false);
+            if(!team.hasEntry(entry))team.addEntry(entry);
         }
         var iterator=owned.entrySet().iterator();
         while(iterator.hasNext()){var e=iterator.next();if(!present.contains(e.getKey())){Team team=board.getTeam(e.getValue());if(team!=null)team.unregister();iterator.remove();}}
@@ -225,13 +225,14 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
         String prefix=prior[0],suffix=prior[1];
         if(meta!=null){
             try{
-                prefix=Objects.toString(meta.getClass().getMethod("getPrefix").invoke(meta),"");
-                suffix=Objects.toString(meta.getClass().getMethod("getSuffix").invoke(meta),"");
+                var prefixMethod=meta.getClass().getMethod("getPrefix");var suffixMethod=meta.getClass().getMethod("getSuffix");
+                if(!prefixMethod.canAccess(meta))prefixMethod.trySetAccessible();if(!suffixMethod.canAccess(meta))suffixMethod.trySetAccessible();
+                prefix=Objects.toString(prefixMethod.invoke(meta),"");suffix=Objects.toString(suffixMethod.invoke(meta),"");
             }catch(ReflectiveOperationException|RuntimeException ex){prefix=prior[0];suffix=prior[1];}
         }
-        Object active=service("com.mira.tags.api.MiraTagsApi","activeTag",new Class<?>[]{UUID.class},id);
+        Object active=tagCall("activeTag",new Class<?>[]{UUID.class},id);
         if(active instanceof Optional<?> opt&&opt.orElse(null) instanceof String tag){
-            Object info=unwrap(service("com.mira.tags.api.MiraTagsApi","tag",new Class<?>[]{String.class},tag));
+            Object info=unwrap(tagCall("tag",new Class<?>[]{String.class},tag));
             Object value=record(info,"suffix");
             if(value!=null)suffix=value.toString();else suffix=prior[1];
         }else if(active==null&&Bukkit.getPluginManager().isPluginEnabled("ValkyriaTags")){
@@ -239,6 +240,19 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             if(!fallback.equals("%valkyriatags_suffix%"))suffix=fallback;
         }
         String[] next={prefix,suffix};lastMetadata.put(id,next);return next;
+    }
+    private Object tagCall(String method,Class<?>[] types,Object...args){
+        // Tags registers its service in Core's registry rather than directly with Bukkit.
+        Object direct=service("com.mira.tags.api.MiraTagsApi",method,types,args);
+        if(direct!=null)return direct;
+        var tags=Bukkit.getPluginManager().getPlugin("ValkyriaTags");
+        if(tags==null||!tags.isEnabled())return null;
+        try{
+            Class<?> api=Class.forName("com.mira.tags.api.MiraTagsApi",false,tags.getClass().getClassLoader());
+            Object core=service("com.mira.core.api.MiraCore","services",new Class<?>[]{});
+            Object provider=unwrap(record(core,"get",new Class<?>[]{Class.class},api));
+            return provider==null?null:api.getMethod(method,types).invoke(provider,args);
+        }catch(ReflectiveOperationException|RuntimeException ex){return null;}
     }
     private void hideSidebar(Player p){
         Sidebar old=views.get(p.getUniqueId());
@@ -272,7 +286,6 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             view = new Sidebar(board,obj);
             views.put(p.getUniqueId(),view);
         }
-        if (view.objective.getDisplaySlot()!=DisplaySlot.SIDEBAR) view.objective.setDisplaySlot(DisplaySlot.SIDEBAR);
         Component title = LEGACY.deserialize(render(p,selected.title,cache,true));
         if (!title.equals(view.title)) { view.objective.displayName(title); view.title=title; }
         for (int i=0;i<15;i++) {
@@ -289,6 +302,7 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
                 view.lines.put(i,line);
             }
         }
+        if(view.objective.getDisplaySlot()!=DisplaySlot.SIDEBAR)view.objective.setDisplaySlot(DisplaySlot.SIDEBAR);
     }
 
     private String render(Player p,String raw,Map<String,String> cache,boolean display) {

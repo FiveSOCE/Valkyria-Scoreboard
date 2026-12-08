@@ -190,7 +190,7 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             String name=owned.get(tid);
             Team team=name==null?null:board.getTeam(name);
             Team existing=board.getEntryTeam(entry);
-            if(existing!=null&&existing!=team){warn(viewer,"foreign team "+existing.getName()+" owns "+entry);continue;}
+            if(existing!=null&&(team==null||!existing.getName().equals(team.getName()))){warn(viewer,"foreign team "+existing.getName()+" owns "+entry);continue;}
             if(team==null){
                 name="vn"+tid.toString().replace("-","").substring(0,12);
                 if(board.getTeam(name)!=null)continue;

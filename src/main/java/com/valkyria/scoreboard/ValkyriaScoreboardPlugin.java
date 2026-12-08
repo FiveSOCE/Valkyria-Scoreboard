@@ -25,6 +25,45 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
     private BukkitTask task;
     private final Map<UUID,Scoreboard> nameBoards=new HashMap<>();
     private final Map<UUID,Map<UUID,String>> nameTeams=new HashMap<>();
+    private final Map<UUID,Scoreboard> sessionBoards=new HashMap<>();
+    private final Map<UUID,Scoreboard> originalBoards=new HashMap<>();
+    private final Map<UUID,Long> conflictUntil=new HashMap<>();
+    private final Map<UUID,Long> lastWarning=new HashMap<>();
+    private final Map<UUID,String[]> lastMetadata=new HashMap<>();
+    private void warn(Player p,String reason){
+        long now=System.currentTimeMillis();
+        if(now-lastWarning.getOrDefault(p.getUniqueId(),0L)>=30000){
+            lastWarning.put(p.getUniqueId(),now);
+            getLogger().warning("Scoreboard conflict for "+p.getName()+": "+reason);
+        }
+    }
+    private Scoreboard boardFor(Player p){
+        UUID id=p.getUniqueId();
+        Scoreboard current=p.getScoreboard(),expected=sessionBoards.get(id);
+        if(expected!=null&&current!=expected){
+            warn(p,"external scoreboard replacement detected; suspending ownership for 10 seconds");
+            remove(p);clearNames(id);sessionBoards.remove(id);originalBoards.remove(id);
+            conflictUntil.put(id,System.currentTimeMillis()+10000);return null;
+        }
+        if(System.currentTimeMillis()<conflictUntil.getOrDefault(id,0L))return null;
+        if(expected!=null){
+            for(Player other:Bukkit.getOnlinePlayers())if(!other.equals(p)&&other.getScoreboard()==expected){warn(p,"private board became shared");return null;}
+            return expected;
+        }
+        if(current==Bukkit.getScoreboardManager().getMainScoreboard()){
+            if(!current.getTeams().isEmpty()||!current.getObjectives().isEmpty()){warn(p,"main scoreboard has foreign teams or objectives");return null;}
+            Scoreboard next=Bukkit.getScoreboardManager().getNewScoreboard();
+            originalBoards.put(id,current);sessionBoards.put(id,next);p.setScoreboard(next);return next;
+        }
+        for(Player other:Bukkit.getOnlinePlayers())if(!other.equals(p)&&other.getScoreboard()==current){warn(p,"shared foreign scoreboard");return null;}
+        sessionBoards.put(id,current);return current;
+    }
+    private void release(Player p){
+        UUID id=p.getUniqueId();remove(p);clearNames(id);
+        Scoreboard board=sessionBoards.remove(id),original=originalBoards.remove(id);
+        if(original!=null&&p.getScoreboard()==board&&board.getTeams().isEmpty()&&board.getObjectives().isEmpty())p.setScoreboard(original);
+        conflictUntil.remove(id);lastWarning.remove(id);lastMetadata.remove(id);
+    }
     private File preferenceFile;
     private File streakFile;
     private final Map<UUID,Integer> streaks=new HashMap<>();
@@ -87,7 +126,7 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
 
     @Override public void onDisable() {
         if (task != null) task.cancel();
-        for (Player p : Bukkit.getOnlinePlayers()) { remove(p); clearNames(p.getUniqueId()); }
+        for (Player p : Bukkit.getOnlinePlayers()) release(p);
         savePreferences();saveStreaks();
     }
 
@@ -119,16 +158,16 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
         boolean enabled = !visible(p);
         preferences.put(p.getUniqueId(), enabled);
         savePreferences();
-        if (!enabled) remove(p); else update(p);
+        if (!enabled) hideSidebar(p); else {Scoreboard board=boardFor(p);if(board!=null)update(p,board);}
         p.sendMessage(LEGACY.deserialize(getConfig().getString("messages."+(enabled?"enabled":"disabled"), enabled?"&aEnabled.":"&cDisabled.")));
         return true;
     }
 
     private boolean visible(Player p) { return preferences.getOrDefault(p.getUniqueId(),getConfig().getBoolean("default-visible",true)); }
-    @EventHandler public void quit(PlayerQuitEvent event) { remove(event.getPlayer()); clearNames(event.getPlayer().getUniqueId()); }
+    @EventHandler public void quit(PlayerQuitEvent event) { release(event.getPlayer()); }
     private void tick() {
         for (Player p : Bukkit.getOnlinePlayers()) {
-            try { update(p); updateNames(p); } catch (RuntimeException ex) { remove(p); getLogger().warning("Sidebar update failed: "+ex.getMessage()); }
+            try { Scoreboard board=boardFor(p);if(board!=null){update(p,board);updateNames(p,board);} } catch (RuntimeException ex) { warn(p,"refresh failed: "+ex.getMessage()); }
         }
     }
 
@@ -139,15 +178,9 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             Team team=board.getTeam(name);if(team!=null)team.unregister();
         }
     }
-    private void updateNames(Player viewer) {
+    private void updateNames(Player viewer,Scoreboard board) {
         UUID id=viewer.getUniqueId();
         if(!getConfig().getBoolean("nametags.enabled",true)){clearNames(id);return;}
-        Scoreboard board=viewer.getScoreboard();
-        if(board==Bukkit.getScoreboardManager().getMainScoreboard()){
-            if(!board.getTeams().isEmpty()||!board.getObjectives().isEmpty()){clearNames(id);return;}
-            board=Bukkit.getScoreboardManager().getNewScoreboard();viewer.setScoreboard(board);
-        }
-        for(Player other:Bukkit.getOnlinePlayers())if(!other.equals(viewer)&&other.getScoreboard()==board){clearNames(id);return;}
         if(nameBoards.get(id)!=board){clearNames(id);nameBoards.put(id,board);}
         Map<UUID,String> owned=nameTeams.computeIfAbsent(id,k->new HashMap<>());
         Set<UUID> present=new HashSet<>();
@@ -157,13 +190,14 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             String name=owned.get(tid);
             Team team=name==null?null:board.getTeam(name);
             Team existing=board.getEntryTeam(entry);
-            if(existing!=null&&existing!=team){if(team!=null)team.unregister();owned.remove(tid);continue;}
+            if(existing!=null&&existing!=team){warn(viewer,"foreign team "+existing.getName()+" owns "+entry);continue;}
             if(team==null){
                 name="vn"+tid.toString().replace("-","").substring(0,12);
                 if(board.getTeam(name)!=null)continue;
                 team=board.registerNewTeam(name);team.addEntry(entry);owned.put(tid,name);
             }
-            String prefix=metadata(target,"getPrefix"),suffix=metadata(target,"getSuffix");
+            if(!team.hasEntry(entry))team.addEntry(entry);
+            String[] meta=metadata(target);String prefix=meta[0],suffix=meta[1];
             Component before=LEGACY.deserialize(prefix.replace('§','&'));
             Component after=LEGACY.deserialize(suffix.replace('§','&'));
             if(!before.equals(team.prefix()))team.prefix(before);
@@ -177,48 +211,58 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             }
             Team.OptionStatus status=visible?Team.OptionStatus.ALWAYS:Team.OptionStatus.NEVER;
             if(team.getOption(Team.Option.NAME_TAG_VISIBILITY)!=status)team.setOption(Team.Option.NAME_TAG_VISIBILITY,status);
-            team.setCanSeeFriendlyInvisibles(false);
+            if(team.canSeeFriendlyInvisibles())team.setCanSeeFriendlyInvisibles(false);
         }
         var iterator=owned.entrySet().iterator();
         while(iterator.hasNext()){var e=iterator.next();if(!present.contains(e.getKey())){Team team=board.getTeam(e.getValue());if(team!=null)team.unregister();iterator.remove();}}
     }
-    private String metadata(Player p,String method){
+    private String[] metadata(Player p){
+        UUID id=p.getUniqueId();
+        String[] prior=lastMetadata.getOrDefault(id,new String[]{"",""});
         Object manager=service("net.luckperms.api.LuckPerms","getUserManager",new Class<?>[]{});
-        Object user=record(manager,"getUser",new Class<?>[]{UUID.class},p.getUniqueId());
-        Object data=record(user,"getCachedData");Object meta=record(data,"getMetaData");
-        Object result=record(meta,method);
-        if(result!=null)return result.toString();
-        String token=method.equals("getPrefix")?"luckperms_prefix":"luckperms_suffix";
-        String fallback=external(p,token);return fallback==null||fallback.equals("%"+token+"%")?"":fallback;
+        Object user=record(manager,"getUser",new Class<?>[]{UUID.class},id);
+        Object meta=record(record(user,"getCachedData"),"getMetaData");
+        String prefix=prior[0],suffix=prior[1];
+        if(meta!=null){
+            try{
+                prefix=Objects.toString(meta.getClass().getMethod("getPrefix").invoke(meta),"");
+                suffix=Objects.toString(meta.getClass().getMethod("getSuffix").invoke(meta),"");
+            }catch(ReflectiveOperationException|RuntimeException ex){prefix=prior[0];suffix=prior[1];}
+        }
+        Object active=service("com.mira.tags.api.MiraTagsApi","activeTag",new Class<?>[]{UUID.class},id);
+        if(active instanceof Optional<?> opt&&opt.orElse(null) instanceof String tag){
+            Object info=unwrap(service("com.mira.tags.api.MiraTagsApi","tag",new Class<?>[]{String.class},tag));
+            Object value=record(info,"suffix");
+            if(value!=null)suffix=value.toString();else suffix=prior[1];
+        }else if(active==null&&Bukkit.getPluginManager().isPluginEnabled("ValkyriaTags")){
+            String fallback=external(p,"valkyriatags_suffix");
+            if(!fallback.equals("%valkyriatags_suffix%"))suffix=fallback;
+        }
+        String[] next={prefix,suffix};lastMetadata.put(id,next);return next;
+    }
+    private void hideSidebar(Player p){
+        Sidebar old=views.get(p.getUniqueId());
+        if(old!=null&&old.objective.getScoreboard()!=null&&old.objective.getDisplaySlot()==DisplaySlot.SIDEBAR)old.objective.setDisplaySlot(null);
     }
     private void remove(Player p) {
         Sidebar old = views.remove(p.getUniqueId());
         if (old != null && old.objective.getScoreboard() != null) old.objective.unregister();
     }
 
-    private void update(Player p) {
-        if (!getConfig().getBoolean("enabled",true) || !visible(p) || !p.hasPermission("valkyriascoreboard.use")) { remove(p); return; }
+    private void update(Player p,Scoreboard board) {
+        if (!getConfig().getBoolean("enabled",true) || !visible(p) || !p.hasPermission("valkyriascoreboard.use")) { hideSidebar(p); return; }
         Map<String,String> cache = new HashMap<>();
         Layout selected = null;
         for (Layout l : layouts) {
             if ((!l.id.equals("default") && !l.condition.isBlank() && render(p,l.condition,cache,false).equalsIgnoreCase(l.expected))) { selected=l; break; }
         }
         if (selected == null) selected = layouts.stream().filter(l -> l.id.equals("default")).findFirst().orElse(null);
-        if (selected == null) { remove(p); return; }
-        Scoreboard board = p.getScoreboard();
-        for (Player other : Bukkit.getOnlinePlayers()) if (!other.equals(p) && other.getScoreboard() == board && board != Bukkit.getScoreboardManager().getMainScoreboard()) { remove(p); return; }
-        // Main board is shared by everyone; never write personal data into it.
-        // Only create a per-player board when there is no shared team state to preserve.
-        if (board == Bukkit.getScoreboardManager().getMainScoreboard()) {
-            if (!board.getTeams().isEmpty() || !board.getObjectives().isEmpty()) { remove(p); return; }
-            board = Bukkit.getScoreboardManager().getNewScoreboard();
-            p.setScoreboard(board);
-        }
+        if (selected == null) { hideSidebar(p); return; }
         Sidebar view = views.get(p.getUniqueId());
         if (view != null && (view.board != board || view.objective.getScoreboard()==null)) { remove(p); view=null; }
         Objective existing = board.getObjective(DisplaySlot.SIDEBAR);
         if (existing != null && (view == null || existing != view.objective)) {
-            if (getConfig().getBoolean("respect-existing-sidebar",true)) { remove(p); return; }
+            if (getConfig().getBoolean("respect-existing-sidebar",true)) { warn(p,"foreign sidebar objective "+existing.getName());return; }
             // Do not unregister another plugin's objective.
         }
         if (view == null) {
@@ -240,9 +284,8 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             Component line = LEGACY.deserialize(render(p,selected.lines.get(i),cache,true));
             if (!line.equals(view.lines.get(i))) {
                 Score score = view.objective.getScore(key);
-                score.setScore(15-i);
+                if(!score.isScoreSet()){score.setScore(15-i);score.numberFormat(io.papermc.paper.scoreboard.numbers.NumberFormat.blank());}
                 score.customName(line);
-                score.numberFormat(io.papermc.paper.scoreboard.numbers.NumberFormat.blank());
                 view.lines.put(i,line);
             }
         }

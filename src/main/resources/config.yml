@@ -57,7 +57,7 @@ layouts:
     enabled: true
     priority: 70
     condition: '%koth_active%'
-    # Requires a KOTH provider exposing the configured placeholders.
+    # Native loot KOTH outposts; external PlaceholderAPI provider fallback.
     equals: 'true'
     title: '&5&lVALKYRIA'
     lines:

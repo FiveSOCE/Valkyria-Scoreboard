@@ -8,7 +8,7 @@ Target: Paper 1.21.11–26.3. Java 21 baseline; Paper 26.3 requires Java 25.
 
 [Modern release JAR](https://github.com/FiveSOCE/Valkyria-Scoreboard/releases/download/valkyria-modern-1.21.11-26.3/ValkyriaScoreboard_1.21.11-26.3.jar).
 
-**Build status:** Source `37a793a` passed [CI run 47955732366](https://github.com/FiveSOCE/Valkyria-Scoreboard/actions/runs/47955732366); published asset SHA-256: `29d32ab005e4a6ee100c27b4d09a863a2dfb2072f1cc1a5f0f22ebd6abed01f2`.
+**Build status:** Source `5f45473` passed [CI run 47959783001](https://github.com/FiveSOCE/Valkyria-Scoreboard/actions/runs/47959783001); published asset SHA-256: `4d272eb6d7d04c53f6cd7dd2914cfd4df4d60a2675d87c385dedda7cb6c67681`.
 
 ## Commands
 
@@ -28,3 +28,13 @@ The sidebar writes to the player's existing private scoreboard when available; i
 ## Nametags and integration
 
 Private scoreboard teams use LuckPerms prefix/suffix and attempt to respect staff vanish and Ethereal faction relationship visibility. Foreign teams are not overwritten. Killstreaks are stored in killstreaks.yml. Install matching ValkyriaOutposts and ValkyriaCombatTag builds for native KOTH and logout streak support.
+
+## Sidebar and nametag stability hotfix — 8 December 2026
+
+- Retains a private scoreboard per player and preserves the sidebar objective across layout changes and visibility toggles.
+- Updates changed lines and team properties incrementally; prepares formatting before displaying new objectives or adding team entries.
+- Caches last known rank and suffix metadata and attempts to resolve equipped ValkyriaTags suffixes through the Core service registry.
+- Detects external scoreboard replacements, foreign teams and sidebar conflicts. External replacement triggers a ten-second ownership backoff; warnings are rate-limited to 30 seconds per player.
+- Retains existing Ethereal and vanish visibility handling and does not overwrite foreign teams.
+
+No new permissions or configuration settings are required. Stop the server, replace the old ValkyriaScoreboard JAR and restart. If flashing persists, inspect the console for `Scoreboard conflict for` messages. The build and release are confirmed; resolution of the live flickering symptom has not yet been established.

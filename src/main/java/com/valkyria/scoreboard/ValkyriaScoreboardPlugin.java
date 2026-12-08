@@ -275,7 +275,7 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
         Sidebar view = views.get(p.getUniqueId());
         if (view != null && (view.board != board || view.objective.getScoreboard()==null)) { remove(p); view=null; }
         Objective existing = board.getObjective(DisplaySlot.SIDEBAR);
-        if (existing != null && (view == null || existing != view.objective)) {
+        if (existing != null && (view == null || !existing.getName().equals(view.objective.getName()))) {
             if (getConfig().getBoolean("respect-existing-sidebar",true)) { warn(p,"foreign sidebar objective "+existing.getName());return; }
             // Do not unregister another plugin's objective.
         }

@@ -187,15 +187,20 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
         for(Player target:Bukkit.getOnlinePlayers()){
             UUID tid=target.getUniqueId();present.add(tid);
             String entry=target.getName();
-            String name=owned.get(tid);
-            Team team=name==null?null:board.getTeam(name);
+            String name="vn"+tid.toString().replace("-","").substring(0,12);
+            Team team=board.getTeam(name);
             Team existing=board.getEntryTeam(entry);
-            if(existing!=null&&(team==null||!existing.getName().equals(team.getName()))){warn(viewer,"foreign team "+existing.getName()+" owns "+entry);continue;}
-            if(team==null){
-                name="vn"+tid.toString().replace("-","").substring(0,12);
-                if(board.getTeam(name)!=null)continue;
-                team=board.registerNewTeam(name);owned.put(tid,name);
+            // Recover a deterministic Valkyria team after losing the in-memory record.
+            // Never adopt a team with unrelated entries or another tracked owner.
+            boolean collision=owned.entrySet().stream().anyMatch(e->!e.getKey().equals(tid)&&name.equals(e.getValue()));
+            if(collision||(team!=null&&team.getEntries().stream().anyMatch(e->!entry.equals(e)))){
+                warn(viewer,"nametag team name collision "+name);continue;
             }
+            if(existing!=null&&!name.equals(existing.getName())){
+                warn(viewer,"foreign team "+existing.getName()+" owns "+entry);continue;
+            }
+            if(team==null)team=board.registerNewTeam(name);
+            owned.put(tid,name);
             String[] meta=metadata(target);String prefix=meta[0],suffix=meta[1];
             Component before=LEGACY.deserialize(prefix.replace('§','&'));
             Component after=LEGACY.deserialize(suffix.replace('§','&'));

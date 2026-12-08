@@ -26,6 +26,23 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
     private final Map<UUID,Scoreboard> nameBoards=new HashMap<>();
     private final Map<UUID,Map<UUID,String>> nameTeams=new HashMap<>();
     private File preferenceFile;
+    private File streakFile;
+    private final Map<UUID,Integer> streaks=new HashMap<>();
+    private void saveStreaks(){
+        YamlConfiguration data=new YamlConfiguration();
+        streaks.forEach((id,count)->data.set(id.toString(),count));
+        try{data.save(streakFile);}catch(java.io.IOException e){getLogger().warning("Killstreak save failed: "+e.getMessage());}
+    }
+    public void recordOfflineCombatDeath(UUID victim,UUID killer){
+        streaks.remove(victim);
+        if(killer!=null&&!killer.equals(victim))streaks.merge(killer,1,Integer::sum);
+        saveStreaks();
+    }
+    @EventHandler(priority=EventPriority.MONITOR)
+    public void onDeath(org.bukkit.event.entity.PlayerDeathEvent event){
+        Player victim=event.getEntity(),killer=victim.getKiller();
+        recordOfflineCombatDeath(victim.getUniqueId(),killer==null?null:killer.getUniqueId());
+    }
 
     private record Layout(String id, int priority, String condition, String expected, String title, List<String> lines) {}
     private static final class Sidebar {
@@ -39,6 +56,9 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
     @Override public void onEnable() {
         saveDefaultConfig();
         preferenceFile = new File(getDataFolder(), "preferences.yml");
+        streakFile=new File(getDataFolder(),"killstreaks.yml");
+        YamlConfiguration streakData=YamlConfiguration.loadConfiguration(streakFile);
+        for(String id:streakData.getKeys(false))try{streaks.put(UUID.fromString(id),Math.max(0,streakData.getInt(id)));}catch(IllegalArgumentException ignored){}
         YamlConfiguration data = YamlConfiguration.loadConfiguration(preferenceFile);
         for (String id : data.getKeys(false)) {
             try { preferences.put(UUID.fromString(id), data.getBoolean(id)); }
@@ -68,7 +88,7 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
     @Override public void onDisable() {
         if (task != null) task.cancel();
         for (Player p : Bukkit.getOnlinePlayers()) { remove(p); clearNames(p.getUniqueId()); }
-        savePreferences();
+        savePreferences();saveStreaks();
     }
 
     private void savePreferences() {
@@ -250,6 +270,8 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
             case "max_players" -> Integer.toString(Bukkit.getMaxPlayers());
             case "vault_rank" -> rank(p);
             case "vault_eco_balance" -> balance(p);
+            case "killstreak" -> Integer.toString(streaks.getOrDefault(p.getUniqueId(),0));
+            case "koth_active","koth_faction","koth_remaining","koth_status","koth_location" -> koth(p,token);
             case "kills" -> Integer.toString(p.getStatistic(Statistic.PLAYER_KILLS));
             case "deaths" -> Integer.toString(p.getStatistic(Statistic.DEATHS));
             case "player" -> p.getName();
@@ -302,6 +324,26 @@ public final class ValkyriaScoreboardPlugin extends JavaPlugin implements Listen
     private String territoryStatus(Player p) {
         // The existing API exposes relationship, not a faction ID by territory.
         return Objects.toString(service("com.mira.factions.api.MiraFactionsApi","flightTerritory",new Class<?>[]{Player.class,Location.class},p,p.getLocation()),"N/A");
+    }
+    private String koth(Player p,String token){
+        String api="gg.mira.outposts.MiraOutpostsPlugin$OutpostsApi";
+        Object all=service(api,"outposts",new Class<?>[]{});
+        if(all instanceof Collection<?> items)for(Object item:items){
+            if(!"loot".equalsIgnoreCase(Objects.toString(record(item,"channel"),""))||!Boolean.TRUE.equals(record(item,"running"))||!Boolean.TRUE.equals(record(item,"contains",new Class<?>[]{Location.class},p.getLocation())))continue;
+            String id=Objects.toString(record(item,"id"),"");
+            Object capture=unwrap(service(api,"capture",new Class<?>[]{String.class},id));
+            Object elapsed=record(capture,"seconds"),required=record(item,"captureSeconds");
+            return switch(token){
+                case "koth_active" -> "true";
+                case "koth_faction" -> Objects.toString(record(capture,"factionName"),"None");
+                case "koth_remaining" -> required instanceof Number n ? Math.max(0,n.intValue()-(elapsed instanceof Number e?e.intValue():0))+"s":"N/A";
+                case "koth_status" -> capture!=null?"Capturing":record(item,"ownerId")!=null?"Controlled":"Waiting";
+                case "koth_location" -> id;
+                default -> "N/A";
+            };
+        }
+        String fallback=external(p,token);
+        return token.equals("koth_active")&&fallback.equals("%"+token+"%")?"false":fallback;
     }
     private String outpost(Player p,String token) {
         String api="gg.mira.outposts.MiraOutpostsPlugin$OutpostsApi";
